@@ -12,6 +12,8 @@
 
 *Self-hosted anonymous chat over Tor. Open the* `.onion` *in Tor Browser. Password rooms are server-blind against a passive relay; open rooms are public encrypted channels (key = room id).*
 
+**Platforms:** Windows 10/11 (x64) · Ubuntu 22.04 / 24.04 desktop and server (x64) · macOS (Apple Silicon and Intel). Release packages are built for all three; the Server Manager starts ChatServer and the bundled Tor on each. Docker runs on any Linux host or Docker Desktop. Release archives per platform: [tools/release/RELEASE_README.md](tools/release/RELEASE_README.md).
+
 ---
 
 ## What is TorChat?
@@ -42,9 +44,11 @@ Anyone who knows the `.onion` address (and invite / password when required) can 
 | Encrypted Database | SQLCipher with DPAPI-protected key (AES-256 at rest) |
 | Real-time Chat | ASP.NET Core SignalR WebSockets |
 | Room System | Open, password-protected, and/or hidden (+ invite) |
+| Room boxes | Lobby headings for public rooms. Operator renames the default **Public rooms** box and can add extras (max 12) in Avalonia Chat settings. Per-box **Guests can create rooms here**; website Create room lists only guest-open boxes. Hidden rooms are never in a box |
 | Hidden Rooms | Off public list; join via invite (password still required if locked) |
 | Close room | Creator can block all new joins (invite included); existing members stay; **creator can rejoin** with recovery / manage token |
 | Max members | Optional online cap (2–50); default off. New joins rejected when full; people already in stay |
+| Hide online count | Optional at **Create room**; lobby list, join notice and peer join/leave omit `N online`. Display preference only — join/leave lines still show names; operator and creator keep the real count |
 | Lock later | Open rooms can be locked once with a password (server-blind E2EE); wipes open history |
 | Delete room | Creator can wipe the room + ciphertext from the server (secure_delete + VACUUM) |
 | Slow mode | Optional per-room send cooldown (1 min … 4 h); applies to everyone including the creator |
@@ -57,12 +61,13 @@ Anyone who knows the `.onion` address (and invite / password when required) can 
 | Secure erasure | `secure_delete` + WAL checkpoint/VACUUM on expiry & room wipe; Manager overwrites DB/key (optional HS keys) |
 | Replay Protection | Server: SHA-256 fingerprint + 120 s / 60 s window + restart-gap. Browser: `(senderId, nonce)` Map (room session / cap 5000); live 5 min / +2 min; history sync skips the clock |
 | Pinned message | Room creator pins one ciphertext envelope (right-click / Shift+F10). Server stores a pointer only; members decrypt in the browser. TTL still applies |
+| Delete own message | Any member, same right-click menu → **Delete message** on their own bubbles. Server removes the ciphertext; `MessageDeleted` drops it for everyone and from history |
 | CORS lock | `TORCHAT_ALLOWED_ONION` + live `POST /api/admin/cors-onion` (Manager; no ChatServer restart). Empty allowlist denies `.onion` CORS and **403**s onion WebSocket Upgrade; same-origin SignalR still uses SSE / long polling (slower). Loopback always allowed |
-| Clearnet / insecure host | Fail-closed overlay unless host is loopback (`localhost`, `127.0.0.1`, `::1`) or a Tor v3 `.onion`; requires `isSecureContext` + `crypto.subtle` before SignalR |
+| Clearnet / insecure host | Fail-closed overlay unless host is loopback (`localhost`, `127.0.0.1`, `::1`) or a Tor v3 `.onion`; requires `isSecureContext` + `crypto.subtle` before SignalR. Allowed hosts skip the splash and open the lobby (no Continue click) |
 | Trusted local client (optional) | `TorChat.ClientHost` can embed the same UI on loopback; default is the `.onion` page in Tor Browser |
 | SRI verify | `tools/verify-sri.ps1` checks `index.html` hashes against wwwroot JS (build consistency, not a malicious-host trust anchor) |
 | Disable Room Creation | Manager checkbox; blocks onion Create room immediately; Manager Create room still works |
-| GUI Manager | Avalonia (Windows / Linux / macOS): ChatServer + Tor HS; optional Full Vanguards; cancellable Tor start; orphan-process cleanup; Reset guards; Generate new address (stop Vanguards then Tor); public rooms; website create cap/disable; operator recovery (Admin key → Profile Restore); Save `config.ini` + optional logon start. WinForms `ServerManager/` remains in source only |
+| GUI Manager | Avalonia (Windows / Linux / macOS): ChatServer + Tor HS; optional Full Vanguards; cancellable Tor start; orphan-process cleanup; Reset guards; Generate new address (stop Vanguards then Tor); public rooms; lobby room boxes + per-box guest create; website create cap/disable; operator recovery (Admin key → Profile Restore); Save `config.ini` + optional logon start. WinForms `ServerManager/` remains in source only |
 | Docker host | Optional compose stack: ChatServer + Tor HS (no clearnet host ports) |
 | No Accounts | Zero registration — join with a display name only |
 | Privacy-focused storage | No IP logging; no room passwords. Chat stores ciphertext envelopes; optional Feed stores plaintext bodies. SQLCipher until expiry or deletion |
@@ -164,6 +169,14 @@ There is **no Double Ratchet / Megolm** yet — document cryptoperiod expectatio
 
 ---
 
+### Room boxes (lobby headings)
+
+Public rooms are grouped under **room boxes** on the lobby list (default heading **Public rooms**):
+
+- Extra boxes exist only from Avalonia Server Manager **Chat settings** (rename default, add/rename/delete extras, max **12**). Guests cannot create boxes. Hidden rooms stay off the list and never take a `boxId`
+- Per-box **Guests can create rooms here** (default on). Off means only Manager `POST /api/rooms` can add a public room to that category; the lobby still lists it for join. Website Create room’s category list is guest-open boxes only. If none are open, public website create is blocked (hidden create still works). Global **Disable Room Creation** still blocks all onion `CreateRoom`
+- Deleting an extra box does **not** wipe rooms: they stay listed under the default heading (`rooms.box_id` cleared). No `ForceLeave`
+
 ### Hidden Rooms
 
 Rooms can be marked **hidden** during creation:
@@ -250,6 +263,23 @@ The room **creator** can pin **one** chat message at a time (new pin replaces th
 - No pinner identity and no extra pin timestamp (the envelope already has UTC-minute clocks)
 - The pin dies with the message: TTL cleanup CASCADE-deletes `room_pins`; wipe / lock-later history clear too. The 500-message cap **does not** trim the pinned row while it is still unexpired
 - Owner-proof failures use `Cannot manage invite.`; missing / other-room / expired / wrap use `Cannot pin message.` Rate limit is the invite-manage budget (20 / min). Open rooms remain host-readable by design (`key = f(roomId)`)
+
+### Delete own message
+
+Any member can delete **their own** chat message (not creator-only):
+
+- Same in-app menu as pin: right-click / **Shift+F10** / long-press a bubble. **Delete message** appears only on messages marked `mine` (this session’s `senderId`). Pin / Unpin stay creator-only
+- Hub `DeleteMessage` needs presence; the row is removed only if stored `sender_id` matches the connection’s `SenderId`. Request is `{roomId, nonce, clientSentAtUnixMs}` — no owner tokens, never plaintext. Generic `Cannot delete message.` for missing / expired / not yours / not joined
+- The group gets `MessageDeleted`; clients drop that DOM node (and the pin bar if it was pinned). Joiners no longer receive it in history (`secure_delete` path). Rate limit is the invite-manage budget (20 / min)
+- Ownership is the session-random `SenderId` (visible to the room, same trust level as display names). A page reload assigns a new id, so earlier messages are no longer deletable. Screenshots and already-saved copies are not recalled. FileSeal blobs fall to TTL / orphan cleanup (the server cannot link opaque chunks to the E2EE manifest)
+
+### Hide online count
+
+At **Create room**, the creator can check **Hide online count** (default off; create-time only, not a Settings toggle):
+
+- Stored as `rooms.hide_online_count`. Public `List()` / `RoomsUpdated` send `memberCount: 0` and `hideOnlineCount: true`. Join notice omits `(N online)`. `PeerJoined` / `PeerLeft` send `memberCount: -1` so the in-room label stays **connected**
+- **My rooms** (creator) still shows the real count plus “(hidden from others)”. Operator `GET /api/rooms` / `ListAll()` keep the real number
+- Display preference, not a presence hide: peer list and “X joined / X left” still reveal who is in the room
 
 ### Creator recovery code & My rooms
 
@@ -422,8 +452,10 @@ Admin HTTP APIs are protected by a cryptographically generated token:
 | Endpoint | Purpose |
 |----------|---------|
 | `GET /api/rooms` | Manager room list (metadata, including hidden) |
-| `POST /api/rooms` | Create open public room (`roomId` + operator `creatorSecret`) |
+| `POST /api/rooms` | Create open public room (`roomId` + operator `creatorSecret`; optional `boxId`) |
 | `DELETE /api/rooms/{id}` | Wipe room + ciphertext |
+| `GET/POST /api/admin/room-boxes`, `PUT/DELETE /api/admin/room-boxes/{id}` | List / add / rename / guest-create flag / delete lobby boxes |
+| `PUT /api/admin/rooms/{id}/box` | Move a public room to another box |
 | `PUT /api/admin/room-policy` | Live website CreateRoom disable + public-room cap |
 | `POST /api/admin/cors-onion?onion=` | Lock live CORS allowlist to HS hostname |
 | `GET /api/health` | Manager readiness gate |
@@ -474,12 +506,13 @@ Limits are enforced **per ConnectionId** unless marked server-wide. IP-based lim
 | CreateRoom | 5 / min |
 | SendEncrypted | 60 / min |
 | GetRooms | 30 / min |
+| GetRoomBoxes | 30 / min (shared window with GetRooms) |
 | GetMyRooms | 20 / min |
 | GetMyRooms (`IncludePublic: true`) | 5 / min |
 | RebindCreatorSecret | 5 / min |
 | AttachBegin | 10 / min |
 | Attach Complete / Cancel | No hub limiter (HTTP chunk PUT/GET still 240 / min) |
-| Invite manage (status / enable / close / rotate / send interval / attachments / max members / read-only / lock / delete / **pin / unpin**) | 20 / min |
+| Invite manage (status / enable / close / rotate / send interval / attachments / max members / read-only / lock / delete / **pin / unpin** / **DeleteMessage**) | 20 / min |
 | `/api/health`, `/api/invite/*`, admin APIs | 30 / min |
 | `/api/attachments/*` chunk PUT/GET | 240 / min |
 | Global HTTP | ~600 / min |
@@ -537,10 +570,11 @@ TorChat/
 
 **Desktop (Avalonia Server Manager — recommended)**
 
-- Windows 10 or later (64-bit). Linux / macOS packages: [tools/release/RELEASE_README.md](tools/release/RELEASE_README.md).
+- Windows 10/11 (64-bit), Ubuntu 22.04 / 24.04 (x64), or macOS (Apple Silicon or Intel). Windows package: `create_release.bat`. Linux and macOS packages: `create_release_mac_linux.bat` and [tools/release/RELEASE_README.md](tools/release/RELEASE_README.md).
+- Ubuntu server (headless, `sudo ./install.sh`) is a separate package: `TorChat-ubuntu-server-x64.tar.gz`. See [tools/release/ubuntu-server/README.txt](tools/release/ubuntu-server/README.txt).
 - [.NET 9 Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/9.0) (for ChatServer; the Manager exe is self-contained)
 - [Tor Browser](https://www.torproject.org/) (open the `.onion` UI; includes the HS PoW client)
-- Tor Expert Bundle at `TorConnection/TorBundle/tor/tor.exe`. Server Manager **refuses** a binary that does not match `TorConnection/tor-expert-bundle.pin.json`. It does **not** download Tor (no clearnet fetch at HS start).
+- Tor Expert Bundle at `TorConnection/TorBundle/tor/tor.exe` (Windows; Linux and macOS packages bundle their own `tor` per platform, see the RELEASE_README). Server Manager **refuses** a binary that does not match `TorConnection/tor-expert-bundle.pin.json`. It does **not** download Tor (no clearnet fetch at HS start).
 - Full Vanguards in a binary release uses the bundled `TorConnection/Python/<rid>/python.exe` (no system Python). From source, PATH Python 3.10+ and `stem` still work.
 
 | Pin (Windows x86_64) | Value |
@@ -729,6 +763,14 @@ Commercial redistribution / resale of source requires a separate license — con
 
 Newest first. Product narrative lives in the sections above; this list tracks shipped source changes.
 
+### 2026-12-19 — CHAT (lobby room boxes)
+
+- **Room boxes** — Avalonia Server Manager Chat settings can rename the default **Public rooms** lobby heading and add extra boxes (max 12). Per-box **Guests can create rooms here**: off means only Manager (admin POST) can add public rooms to that category; the lobby still lists it for join. Website Create room lists only guest-open boxes. Guests cannot create boxes. Deleting an extra box keeps the rooms (they show under default). Hidden rooms never take a box. Tests: `RoomBoxStoreTests`, `RoomBoxAdminEndpointsTests`, `ChatHubRoomBoxTests`, `tests/room-boxes`.
+- **Delete own message** — any member, right-click / Shift+F10 → *Delete message* on their own bubbles (same in-app menu as pin). Hub `DeleteMessage` needs presence and a matching session `SenderId`; the stored ciphertext is removed (`secure_delete`) and `MessageDeleted` drops it for everyone and from history (a pin on that message is cleared). Reload assigns a new `senderId`, so older bubbles are no longer deletable. Tests: `ChatHubDeleteMessageTests`, `tests/leave-wipe/delete-message_test.mjs`.
+- **Hide online count** — Create room checkbox (`rooms.hide_online_count`, create-time only — not a Settings toggle). Lobby list, join notice and `PeerJoined`/`PeerLeft` omit `N online` (`memberCount` **-1** in events). Display preference only: join/leave names still show; operator `ListAll()` and the creator’s My rooms keep the real count. Tests: `ChatHubHideOnlineCountTests`, `tests/leave-wipe/hide-online_test.mjs`.
+- **No splash on allowed hosts** — loopback or a Tor v3 `.onion` with `crypto.subtle` skips the fail-closed Continue overlay and opens the lobby (`boot.release()`). Tests: `tests/secure-boot`.
+
+
 ### 2026-10-19 — MANAGER + CLIENT (Tor start, orphan cleanup, UI, boot gate)
 
 - **Reset guards** — Connection tab button (Tor and Vanguards must be stopped). Wipes Tor L1 `state` (+ `.bak`); optional checkbox also wipes Vanguards L2/L3. `.onion` and HS keys stay. On a guard-circuit failure the Manager offers the same reset once per hour (`GuardsResetGate`). Logs state the wipe; no restart.
@@ -848,4 +890,3 @@ Newest first. Product narrative lives in the sections above; this list tracks sh
 - **Announcement / read-only** — creator Room Settings toggle (`read_only`). Only the creator may `SendEncrypted` / `BeginAttachmentUpload`; owner tokens are extra hub args (not persisted). Members get a disabled composer (`room-readonly.js`).
 
 ---
-
